@@ -3,8 +3,6 @@ from datetime import datetime, timedelta
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import APIRouter
-
 from app.core.config import settings
 from app.core.plugin import PluginManager
 from app.db.systemconfig_oper import SystemConfigOper
@@ -18,9 +16,6 @@ from app.scheduler import Scheduler
 from app.schemas.types import EventType
 from app.core.event import eventmanager, Event
 
-router = APIRouter()
-
-
 class PluginAutoUpdate(_PluginBase):
     # 插件名称
     plugin_name = "插件更新管理"
@@ -29,7 +24,7 @@ class PluginAutoUpdate(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/thsrite/MoviePilot-Plugins/main/icons/pluginupdate.png"
     # 插件版本
-    plugin_version = "2.0.3"
+    plugin_version = "2.0.4"
     # 插件作者
     plugin_author = "thsrite"
     # 作者主页
@@ -186,9 +181,12 @@ class PluginAutoUpdate(_PluginBase):
                             title = msg
                             continue
                         else:
-                            # 下载安装
-                            state, msg = PluginHelper().install(pid=plugin.id,
-                                                                repo_url=plugin.repo_url)
+                            # 下载安装；单个插件安装异常不中断整批更新
+                            try:
+                                state, msg = PluginHelper().install(pid=plugin.id,
+                                                                    repo_url=plugin.repo_url)
+                            except Exception as err:
+                                state, msg = False, str(err)
                             # 安装失败
                             if not state:
                                 title = f"插件 {plugin.plugin_name} 更新失败"
@@ -199,12 +197,13 @@ class PluginAutoUpdate(_PluginBase):
 
                                 self.__send_notify(title=title, plugin=plugin, version_text=version_text)
 
-                                # 加载插件到内存
-                                PluginManager().reload_plugin(plugin.id)
-                                # 注册插件服务
-                                Scheduler().update_plugin_job(plugin.id)
-                                # 注册插件API
-                                self.register_plugin_api(plugin.id)
+                                # 加载插件到内存，并由宿主统一刷新服务、命令与动态 API 路由
+                                try:
+                                    PluginManager().reload_plugin(plugin.id)
+                                    # 注册插件服务
+                                    Scheduler().update_plugin_job(plugin.id)
+                                except Exception as err:
+                                    logger.error(f"插件 {plugin.plugin_name} 重载失败：{str(err)}")
                     else:
                         title = f"插件 {plugin.plugin_name} 有更新啦"
                         logger.info(f"{title} {version_text}")
@@ -275,23 +274,6 @@ class PluginAutoUpdate(_PluginBase):
 
     def get_api(self) -> List[Dict[str, Any]]:
         pass
-
-    @staticmethod
-    def register_plugin_api(plugin_id: str = None):
-        """
-        注册插件API（先删除后新增）
-        """
-        apis: List[Dict[str, Any]] = []
-        for api in PluginManager().get_plugin_apis():
-            if plugin_id in api.get("path"):
-                apis.append(api)
-
-        for api in apis:
-            for r in router.routes:
-                if r.path == api.get("path"):
-                    router.routes.remove(r)
-                    break
-            router.add_api_route(**api)
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """
