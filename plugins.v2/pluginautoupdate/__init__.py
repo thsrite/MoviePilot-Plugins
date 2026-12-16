@@ -24,7 +24,7 @@ class PluginAutoUpdate(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/thsrite/MoviePilot-Plugins/main/icons/pluginupdate.png"
     # 插件版本
-    plugin_version = "2.0.4"
+    plugin_version = "2.0.5"
     # 插件作者
     plugin_author = "thsrite"
     # 作者主页
@@ -521,7 +521,9 @@ class PluginAutoUpdate(_PluginBase):
             if self._scheduler:
                 self._scheduler.remove_all_jobs()
                 if self._scheduler.running:
-                    self._scheduler.shutdown()
+                    # 不等待执行中的任务结束：更新任务可能长时间阻塞在网络请求上，
+                    # 等待会让宿主插件变更锁一直被占用，导致其它插件配置无法保存。
+                    self._scheduler.shutdown(wait=False)
                 self._scheduler = None
         except Exception as e:
             pass
