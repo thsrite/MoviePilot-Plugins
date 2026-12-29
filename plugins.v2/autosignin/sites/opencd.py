@@ -80,6 +80,7 @@ class Opencd(_ISiteSigninHandler):
         # 签到参数
         img_url = html.xpath('//form[@id="frmSignin"]//img/@src')[0]
         img_hash = html.xpath('//form[@id="frmSignin"]//input[@name="imagehash"]/@value')[0]
+        csrf_token = html.xpath('//form[@id="frmSignin"]//input[@name="csrf_token"]/@value')
         if not img_url or not img_hash:
             logger.error(f"{site} 签到失败，获取签到参数失败")
             return False, '签到失败，获取签到参数失败'
@@ -112,21 +113,33 @@ class Opencd(_ISiteSigninHandler):
                 'imagehash': img_hash,
                 'imagestring': ocr_result
             }
+            if csrf_token:
+                if isinstance(csrf_token, list):
+                    csrf_token = csrf_token[0] if csrf_token else None
+                data['csrf_token'] = csrf_token
             # 访问签到链接
             sign_res = RequestUtils(cookies=site_cookie,
                                     ua=ua,
                                     proxies=settings.PROXY if proxy else None
-                                    ).post_res(url='https://www.open.cd/plugin_sign-in.php?cmd=signin', data=data)
+                                    ).post_res(url='https://www.open.cd/plugin_sign-in.php?cmd=signin',
+                                               data=data,
+                                               headers={'Referer': 'https://www.open.cd/plugin_sign-in.php'})
             if sign_res and sign_res.status_code == 200:
                 logger.debug(f"sign_res返回 {sign_res.text}")
                 # sign_res.text = '{"state":"success","signindays":"0","integral":"10"}'
-                sign_dict = json.loads(sign_res.text)
-                if sign_dict['state']:
+                try:
+                    sign_dict = json.loads(sign_res.text)
+                except ValueError:
+                    logger.error(f"{site} 签到失败，签到接口返回非 JSON：{sign_res.text[:200]}")
+                    return False, '签到失败：签到接口返回非 JSON'
+                if str(sign_dict.get('state')).lower() == 'success':
                     logger.info(f"{site} 签到成功")
                     return True, '签到成功'
                 else:
                     logger.error(f"{site} 签到失败，签到接口返回 {sign_dict}")
                     return False, '签到失败'
+            if sign_res is not None:
+                logger.error(f"{site} 签到失败，签到接口 HTTP {sign_res.status_code}：{sign_res.text[:200]}")
 
         logger.error(f'{site} 签到失败：未获取到验证码')
         return False, '签到失败：未获取到验证码'
