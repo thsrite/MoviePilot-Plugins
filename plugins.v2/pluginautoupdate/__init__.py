@@ -10,6 +10,7 @@ from app.helper.plugin import PluginHelper
 from app.plugins import _PluginBase
 from typing import Any, List, Dict, Tuple, Optional
 from app.log import logger
+from app.utils.string import StringUtils
 from app.schemas.types import SystemConfigKey
 from app.schemas import NotificationType
 from app.scheduler import Scheduler
@@ -24,7 +25,7 @@ class PluginAutoUpdate(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/thsrite/MoviePilot-Plugins/main/icons/pluginupdate.png"
     # 插件版本
-    plugin_version = "2.0.5"
+    plugin_version = "2.0.6"
     # 插件作者
     plugin_author = "thsrite"
     # 作者主页
@@ -49,7 +50,6 @@ class PluginAutoUpdate(_PluginBase):
 
     # 定时器
     _scheduler: Optional[BackgroundScheduler] = None
-    _plugin_version = {}
 
     def init_plugin(self, config: dict = None):
         # 停止现有任务
@@ -125,23 +125,15 @@ class PluginAutoUpdate(_PluginBase):
         # 已安装插件
         install_plugins = SystemConfigOper().get(SystemConfigKey.UserInstalledPlugins) or []
 
-        # 在线插件
-        online_plugins = PluginManager().get_online_plugins()
-        if not online_plugins:
-            logger.error("未获取到在线插件，停止运行")
+        manager = PluginManager()
+        use_bound_catalog = hasattr(manager, "async_get_online_plugin_candidates")
+        try:
+            online_plugins = self.__online_plugins(manager, use_bound_catalog)
+        except Exception as err:
+            logger.error(f"查询插件市场失败，停止本轮更新：{err}")
             return
 
-        # 使用字典来存储每个插件的最大版本号
-        max_versions = {}
-        for plugin in online_plugins:
-            if plugin.id not in max_versions or plugin.plugin_version > max_versions[plugin.id]:
-                max_versions[plugin.id] = plugin.plugin_version
-        # 根据最大版本号来筛选数据
-        online_plugins = [plugin for plugin in online_plugins if
-                          plugin.plugin_version == max_versions[plugin.id]]
-
-        # 已安装插件版本
-        self.__get_install_plugin_version()
+        local_versions = {p.id: p.plugin_version for p in manager.get_local_plugins()}
 
         # 系统运行的服务
         schedulers = Scheduler().list()
@@ -158,7 +150,7 @@ class PluginAutoUpdate(_PluginBase):
                 # 有更新 或者 本地未安装的
                 if plugin.has_update or not plugin.installed:
                     # 已安装插件版本
-                    install_plugin_version = self._plugin_version.get(str(plugin.id))
+                    install_plugin_version = local_versions.get(str(plugin.id))
                     if not install_plugin_version or str(install_plugin_version) == "None":
                         continue
 
@@ -192,18 +184,27 @@ class PluginAutoUpdate(_PluginBase):
                                 title = f"插件 {plugin.plugin_name} 更新失败"
                                 logger.error(f"{title} {version_text}")
                             else:
+                                try:
+                                    if use_bound_catalog:
+                                        # V3 安装入口已重载并刷新注册，无变化时也可能返回成功。
+                                        actual = manager.get_local_plugin_version(plugin.id)
+                                    else:
+                                        manager.reload_plugin(plugin.id)
+                                        Scheduler().update_plugin_job(plugin.id)
+                                        actual = next((p.plugin_version for p in manager.get_local_plugins()
+                                                       if p.id == plugin.id), None)
+                                except Exception as err:
+                                    title = f"插件 {plugin.plugin_name} 更新后版本核验失败"
+                                    logger.error(f"{title}：{err}")
+                                    continue
+                                if (not actual or not StringUtils.compare_version(actual, ">", install_plugin_version)
+                                        or str(actual).lstrip("vV") != str(plugin.plugin_version).lstrip("vV")):
+                                    title = f"插件 {plugin.plugin_name} 更新未生效"
+                                    logger.warning(f"{title}，目标版本 {plugin.plugin_version}，运行版本 {actual}")
+                                    continue
                                 title = f"插件 {plugin.plugin_name} 更新成功"
                                 logger.info(f"{title} {version_text}")
-
                                 self.__send_notify(title=title, plugin=plugin, version_text=version_text)
-
-                                # 加载插件到内存，并由宿主统一刷新服务、命令与动态 API 路由
-                                try:
-                                    PluginManager().reload_plugin(plugin.id)
-                                    # 注册插件服务
-                                    Scheduler().update_plugin_job(plugin.id)
-                                except Exception as err:
-                                    logger.error(f"插件 {plugin.plugin_name} 重载失败：{str(err)}")
                     else:
                         title = f"插件 {plugin.plugin_name} 有更新啦"
                         logger.info(f"{title} {version_text}")
@@ -248,14 +249,45 @@ class PluginAutoUpdate(_PluginBase):
                               text=version_text,
                               image=plugin_icon)
 
-    def __get_install_plugin_version(self):
-        """
-        获取已安装插件版本
-        """
-        # 本地插件
-        local_plugins = PluginManager().get_local_plugins()
-        for plugin in local_plugins:
-            self._plugin_version[plugin.id] = plugin.plugin_version
+    @staticmethod
+    def __online_plugins(manager, use_bound_catalog: bool):
+        """V3 复用市场页按绑定仓库筛选的更新，查询失败时禁止退回跨仓库目录。"""
+        if not use_bound_catalog:
+            # V2 没有来源绑定，沿用原有在线目录。
+            online = manager.get_online_plugins()
+            if not online:
+                raise RuntimeError("未获取到在线插件")
+            versions = {}
+            for plugin in online:
+                if plugin.id not in versions or StringUtils.compare_version(
+                    plugin.plugin_version, ">", versions[plugin.id].plugin_version
+                ):
+                    versions[plugin.id] = plugin
+            return list(versions.values())
+
+        import asyncio
+        from app.application.plugin.catalog import get_plugin_catalog_query
+        from app.runtime.loop import main_loop_registry
+
+        # 定时任务和插件命令在工作线程执行，异步目录查询须提交给宿主主循环。
+        loop = main_loop_registry.require()
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is loop:
+            raise RuntimeError("不能在主事件循环中同步等待插件市场查询")
+        future = asyncio.run_coroutine_threadsafe(get_plugin_catalog_query().query(state="market"), loop)
+        try:
+            market = future.result(timeout=120)
+        except TimeoutError:
+            future.cancel()
+            raise
+        return [
+            p for p in market
+            if p.has_update and p.update_candidate and p.update_candidate.is_bound
+            and p.runtime_compatible is not False and p.system_version_compatible is not False
+        ]
 
     def get_state(self) -> bool:
         return self._enabled
