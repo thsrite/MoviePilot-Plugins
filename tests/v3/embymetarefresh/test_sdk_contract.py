@@ -98,3 +98,23 @@ def test_tmdb_module_contract_accepts_plugin_calls() -> None:
         1,
         2,
     )
+
+
+def test_actor_refresh_receives_the_emby_instance() -> None:
+    """入库刷新与定时刷新都必须把 emby 实例传给演员中文刮削。"""
+    for generation in ("plugins.v2", "plugins.v3"):
+        source = (REPOSITORY_ROOT / generation / "embymetarefresh" / "__init__.py").read_text(
+            encoding="utf-8"
+        )
+        calls = [
+            node
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "__update_people_chi"
+        ]
+        assert len(calls) == 3
+        for call in calls:
+            assert "emby" in {keyword.arg for keyword in call.keywords}, (
+                f"{generation} 第 {call.lineno} 行未传入 emby"
+            )

@@ -57,7 +57,7 @@ class EmbyMetaRefresh(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/thsrite/MoviePilot-Plugins/main/icons/emby-icon.png"
     # 插件版本
-    plugin_version = "2.3.3"
+    plugin_version = "2.3.4"
     # 插件作者
     plugin_author = "thsrite"
     # 作者主页
@@ -1016,7 +1016,8 @@ class EmbyMetaRefresh(_PluginBase):
                     self.__refresh_emby_library_by_id(item_id=movie.item_id)
                     logger.info(f"已通知刷新Emby电影：{movie.title} ({movie.year}) item_id:{movie.item_id}")
                     if self._actor_chi:
-                        self.__update_people_chi(item_id=movie.item_id, title=movie.title, type=MediaType.MOVIE)
+                        self.__update_people_chi(item_id=movie.item_id, title=movie.title, type=MediaType.MOVIE,
+                                                 emby=emby)
             else:
                 item_id = self.__get_emby_series_id_by_name(name=transferinfo.title, year=transferinfo.year)
                 if not item_id or item_id is None:
@@ -1046,7 +1047,7 @@ class EmbyMetaRefresh(_PluginBase):
                     f"已通知刷新Emby电视剧：{transferinfo.title} ({transferinfo.year}) {transferinfo.seasons}{transferinfo.episodes} item_id:{episode_item_id}")
                 if self._actor_chi:
                     self.__update_people_chi(item_id=item_id, title=transferinfo.title, type=MediaType.TV,
-                                             season=season)
+                                             season=season, emby=emby)
         except Exception as e:
             logger.error(f"刷新Emby出错：{e}")
 
